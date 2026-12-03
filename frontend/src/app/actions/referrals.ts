@@ -44,7 +44,7 @@ function hasPassedTraining(trainings: MappedTraining[], type: "landcover" | "3d"
 import { prisma } from "@/lib/db";
 import { getGroupStaffNamesAction } from "@/app/actions/auth";
 import { getAuthedUser, getStaffUser, getInnerCouncilUser, type AuthedUser } from "@/lib/authGuard";
-import { listActiveReferrers } from "@/lib/referrers";
+import { listActiveReferrers, resolveRecruiterDisplayInfo } from "@/lib/referrers";
 import { getRecruiterEmails, expandAllRecruiterEmails, recruitsOfWhere } from "@/lib/recruits";
 import { toUserFacingError } from "@/lib/userFacingError";
 
@@ -134,56 +134,7 @@ async function attachLabelerNames(users: any[]) {
     }));
   }
 
-  const emailList = Array.from(emailsToFetch);
-
-  const [labelers, referals] = await Promise.all([
-    prisma.user.findMany({
-      where: {
-        OR: [
-          { email: { in: emailList, mode: "insensitive" } },
-          { linkedRecruiterEmail: { in: emailList, mode: "insensitive" } },
-          { gingerEmail: { in: emailList, mode: "insensitive" } },
-        ]
-      },
-      select: { email: true, linkedRecruiterEmail: true, gingerEmail: true, name: true, firstName: true, lastName: true, gingerUsername: true, facebook: true },
-    }),
-    prisma.referal.findMany({
-      where: { email: { in: emailList, mode: "insensitive" } },
-      select: { email: true, name: true, username: true },
-    })
-  ]);
-
-  const nameByEmail = new Map<string, string>();
-  const facebookByEmail = new Map<string, string>();
-
-  // Fallback 1: Referal table
-  referals.forEach((r) => {
-    const key = r.email.trim().toLowerCase();
-    if (r.name) nameByEmail.set(key, r.name);
-    else if (r.username) nameByEmail.set(key, r.username);
-  });
-
-  // Fallback 2: User table (higher priority)
-  labelers.forEach((l) => {
-    let name = l.name;
-    if (l.firstName && l.lastName) {
-      name = l.firstName + ' ' + l.lastName;
-    } else if (l.gingerUsername) {
-      name = l.gingerUsername;
-    }
-
-    const setKeys = [l.email, l.linkedRecruiterEmail, l.gingerEmail].filter(Boolean) as string[];
-    setKeys.forEach(k => {
-      const key = k.trim().toLowerCase();
-      // Only overwrite if it's a real name or we don't have one yet
-      if (name && (!name.includes('@') || !nameByEmail.has(key))) {
-        nameByEmail.set(key, name);
-      }
-      if (l.facebook) {
-        facebookByEmail.set(key, l.facebook);
-      }
-    });
-  });
+  const { nameByEmail, facebookByEmail } = await resolveRecruiterDisplayInfo(Array.from(emailsToFetch));
 
   const formatName = (email: string) => {
     const key = email.trim().toLowerCase();

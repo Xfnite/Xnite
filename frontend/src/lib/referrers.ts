@@ -44,6 +44,139 @@ export async function findReferalFor(email: string) {
   return null;
 }
 
+// Resolves a picked referrer email (from the dropdown or a /r/<code> link) into the
+// canonical email stored in labelerRefererEmail and the sitename for Ginger creds:
+//   1. If the recruiter has a Referal row (via email, linkedRecruiterEmail, or
+//      gingerEmail), use Referal.email and Referal.sitename.
+//   2. Otherwise (e.g. a labeler/recruiter without a Referal row), use their
+//      User.gingerEmail when available, falling back to pickedEmail.
+export async function resolveSignupReferrer(email: string): Promise<{
+  email: string;
+  sitename: string;
+}> {
+  const picked = email.trim().toLowerCase();
+  const referalRecord = await findReferalFor(picked);
+  if (referalRecord) {
+    return {
+      email: referalRecord.email.trim().toLowerCase(),
+      sitename: referalRecord.sitename || "XFd_",
+    };
+  }
+
+  const account =
+    (await prisma.user.findUnique({
+      where: { email: picked },
+      select: { gingerEmail: true },
+    })) ??
+    (await prisma.user.findFirst({
+      where: {
+        OR: [
+          { email: { equals: picked, mode: "insensitive" } },
+          { gingerEmail: { equals: picked, mode: "insensitive" } },
+          { linkedRecruiterEmail: { equals: picked, mode: "insensitive" } },
+        ],
+      },
+      select: { gingerEmail: true },
+    }));
+
+  return {
+    email: account?.gingerEmail?.trim().toLowerCase() || picked,
+    sitename: "XFd_",
+  };
+}
+
+// Resolves recruiter emails (which may be Referal.email, gingerEmail, linkedRecruiterEmail,
+// or login email) to display names and Facebook links. Referal rows take priority so a
+// colliding User.email from an unrelated signup cannot overwrite a recruiter's name.
+export async function resolveRecruiterDisplayInfo(emails: string[]): Promise<{
+  nameByEmail: Map<string, string>;
+  facebookByEmail: Map<string, string>;
+}> {
+  const emailList = Array.from(
+    new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))
+  );
+  const nameByEmail = new Map<string, string>();
+  const facebookByEmail = new Map<string, string>();
+  if (emailList.length === 0) return { nameByEmail, facebookByEmail };
+
+  const [labelers, referals] = await Promise.all([
+    prisma.user.findMany({
+      where: {
+        OR: [
+          { email: { in: emailList, mode: "insensitive" } },
+          { linkedRecruiterEmail: { in: emailList, mode: "insensitive" } },
+          { gingerEmail: { in: emailList, mode: "insensitive" } },
+        ],
+      },
+      select: {
+        email: true,
+        linkedRecruiterEmail: true,
+        gingerEmail: true,
+        name: true,
+        firstName: true,
+        lastName: true,
+        gingerUsername: true,
+        facebook: true,
+        role: true,
+      },
+    }),
+    prisma.referal.findMany({
+      where: { email: { in: emailList, mode: "insensitive" } },
+      select: { email: true, name: true, username: true },
+    }),
+  ]);
+
+  // 1. Referal table is authoritative when it has a display name.
+  referals.forEach((r) => {
+    const key = r.email.trim().toLowerCase();
+    const name = r.name?.trim();
+    if (name && !name.includes("@")) nameByEmail.set(key, name);
+  });
+
+  const formatUserDisplayName = (l: (typeof labelers)[number]): string | null => {
+    if (l.firstName && l.lastName) return `${l.firstName} ${l.lastName}`;
+    if (l.name && !l.name.includes("@")) return l.name;
+    if (l.gingerUsername) return l.gingerUsername;
+    return l.name || null;
+  };
+
+  // Process staff/recruiter accounts before plain applicants so collisions prefer staff.
+  const sortedLabelers = [...labelers].sort((a, b) => {
+    const aApp = (a.role || "").toLowerCase() === "applicant" ? 1 : 0;
+    const bApp = (b.role || "").toLowerCase() === "applicant" ? 1 : 0;
+    return aApp - bApp;
+  });
+
+  // 2. Recruiter aliases (linkedRecruiterEmail, gingerEmail) fill missing names first.
+  sortedLabelers.forEach((l) => {
+    const name = formatUserDisplayName(l);
+    [l.linkedRecruiterEmail, l.gingerEmail].forEach((k) => {
+      if (!k) return;
+      const key = k.trim().toLowerCase();
+      if (name && !nameByEmail.has(key)) nameByEmail.set(key, name);
+      if (l.facebook && !facebookByEmail.has(key)) facebookByEmail.set(key, l.facebook);
+    });
+  });
+
+  // 3. Login email fills any remaining unresolved keys.
+  sortedLabelers.forEach((l) => {
+    const name = formatUserDisplayName(l);
+    const key = l.email.trim().toLowerCase();
+    if (name && !nameByEmail.has(key)) nameByEmail.set(key, name);
+    if (l.facebook && !facebookByEmail.has(key)) facebookByEmail.set(key, l.facebook);
+  });
+
+  // 4. Referal.username as final fallback before email-prefix stripping.
+  referals.forEach((r) => {
+    const key = r.email.trim().toLowerCase();
+    if (!nameByEmail.has(key) && r.username?.trim()) {
+      nameByEmail.set(key, r.username.trim());
+    }
+  });
+
+  return { nameByEmail, facebookByEmail };
+}
+
 // Collapses recruiters listed twice (their referal row + their Xfnite login) into one
 // row. The login email is kept so the page can still match the signed-in user; the
 // referal row's name is kept. canonical() maps either email to that row's key.
@@ -125,11 +258,27 @@ export async function listSignupReferrers(): Promise<{ email: string; name: stri
   const candidateEmails = Array.from(new Set([...referrals.map((r) => r.email.toLowerCase()), ...autoEmails]));
   const accounts = candidateEmails.length > 0
     ? await prisma.user.findMany({
-        where: { email: { in: candidateEmails, mode: "insensitive" } },
+        where: {
+          OR: [
+            { email: { in: candidateEmails, mode: "insensitive" } },
+            { gingerEmail: { in: candidateEmails, mode: "insensitive" } },
+            { linkedRecruiterEmail: { in: candidateEmails, mode: "insensitive" } },
+          ],
+        },
         select: { email: true, name: true, firstName: true, lastName: true, status: true, linkedRecruiterEmail: true, gingerEmail: true },
       })
     : [];
-  const accountByEmail = new Map(accounts.map((a) => [a.email.toLowerCase(), a]));
+  const accountByEmail = new Map<string, (typeof accounts)[number]>();
+  // Index recruiter aliases first so an unrelated colliding User.email cannot shadow them.
+  accounts.forEach((a) => {
+    referalEmailsOf(a).forEach((alias) => {
+      if (!accountByEmail.has(alias)) accountByEmail.set(alias, a);
+    });
+  });
+  accounts.forEach((a) => {
+    const key = a.email.toLowerCase();
+    if (!accountByEmail.has(key)) accountByEmail.set(key, a);
+  });
 
   // Same test the login/sign-up flows use for the inactivity blacklist.
   const isInactive = (email: string) => {
@@ -147,8 +296,11 @@ export async function listSignupReferrers(): Promise<{ email: string; name: stri
     if (!account || listed.has(email) || isInactive(email)) continue;
     // Already listed under their referal row
     if (referalEmailsOf(account).some((e) => listed.has(e))) continue;
+    const canonicalEmail = account.gingerEmail?.trim().toLowerCase() || account.email;
+    if (listed.has(canonicalEmail)) continue;
+    listed.add(canonicalEmail);
     list.push({
-      email: account.email,
+      email: canonicalEmail,
       name: (account.firstName && account.lastName) ? account.firstName + ' ' + account.lastName : (account.name || account.email),
     });
   }
@@ -188,7 +340,13 @@ export async function listActiveReferrers({ merged = true }: { merged?: boolean 
     let labelerRecruiters: any[] = [];
     if (labelerEmails.length > 0) {
       const labelerUsers = await prisma.user.findMany({
-        where: { email: { in: labelerEmails } },
+        where: {
+          OR: [
+            { email: { in: labelerEmails, mode: "insensitive" } },
+            { gingerEmail: { in: labelerEmails, mode: "insensitive" } },
+            { linkedRecruiterEmail: { in: labelerEmails, mode: "insensitive" } },
+          ],
+        },
         select: { email: true, name: true, firstName: true, lastName: true, gingerUsername: true, createdAt: true },
       });
       labelerRecruiters = labelerUsers.map(l => ({

@@ -12,7 +12,7 @@ import { redis, isRedisReady } from "@/lib/redis";
 import { checkTrainingPassedFromList } from "@/lib/trainingStatus";
 import { isDemoGingerEmail } from "@/lib/gingerDemo";
 import { toUserFacingError } from "@/lib/userFacingError";
-import { findReferalFor } from "@/lib/referrers";
+import { findReferalFor, resolveSignupReferrer, resolveRecruiterDisplayInfo } from "@/lib/referrers";
 import { splitFullName } from "@/lib/nameUtils";
 import { checkGingerAccountExpired, resetExpiredGingerUser, isExemptFromGingerExpiration } from "@/lib/gingerExpiredAccount";
 
@@ -616,11 +616,27 @@ export async function registerAction(data: {
       return { success: false, error: "An account with this email already exists. Please log in instead." };
     }
 
-    // Recruits are saved under the recruiter's referal email (see findReferalFor)
-    const pickedReferrer = referal_email?.trim().toLowerCase();
-    const referalRecord = pickedReferrer ? await findReferalFor(pickedReferrer) : null;
-    const normalizedReferrer = referalRecord?.email || pickedReferrer;
-    const sitename = referalRecord?.sitename || "XFd_";
+    // Prevent claiming an email already used as another user's Ginger/recruiter alias.
+    const [existingAlias, existingReferal] = await Promise.all([
+      prisma.user.findFirst({
+        where: {
+          OR: [
+            { gingerEmail: { equals: email, mode: "insensitive" } },
+            { linkedRecruiterEmail: { equals: email, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true },
+      }),
+      prisma.referal.findUnique({ where: { email }, select: { id: true } }),
+    ]);
+    if (existingAlias || existingReferal) {
+      return { success: false, error: "This email is already in use by an existing account. Please use a different email." };
+    }
+
+    // Recruits are saved under the recruiter's referal or Ginger email (see resolveSignupReferrer)
+    const resolvedReferrer = referal_email?.trim() ? await resolveSignupReferrer(referal_email) : null;
+    const normalizedReferrer = resolvedReferrer?.email || "";
+    const sitename = resolvedReferrer?.sitename || "XFd_";
 
     let finalFirstName = inputFirstName?.trim();
     let finalLastName = inputLastName?.trim();
@@ -719,10 +735,10 @@ export async function completeProfileAction(data: {
       return { success: false, error: "Referrer is required" };
     }
 
-    // Recruits are saved under the recruiter's referal email (see findReferalFor)
-    const referalRecord = await findReferalFor(pickedReferrer);
-    const normalizedReferrer = referalRecord?.email || pickedReferrer;
-    const sitename = referalRecord?.sitename || "XFd_";
+    // Recruits are saved under the recruiter's referal or Ginger email (see resolveSignupReferrer)
+    const resolvedReferrer = await resolveSignupReferrer(pickedReferrer);
+    const normalizedReferrer = resolvedReferrer.email;
+    const sitename = resolvedReferrer.sitename;
 
     const cookieStore = await cookies();
     const name = cookieStore.get("signup_name")?.value;
@@ -1901,35 +1917,7 @@ export async function getGroupMembersDetailsAction(identifiers: string[]) {
     });
 
     if (labelerEmails.size > 0) {
-      const emailList = Array.from(labelerEmails);
-      // Recruiters can be stored by their referal email, which may have no Xfnite
-      // account, so fall back to the referal row's name (same order as attachLabelerNames).
-      const [labelers, referals] = await Promise.all([
-        prisma.user.findMany({
-          where: {
-            OR: [
-              { email: { in: emailList, mode: "insensitive" } },
-              { linkedRecruiterEmail: { in: emailList, mode: "insensitive" } },
-              { gingerEmail: { in: emailList, mode: "insensitive" } },
-            ]
-          },
-          select: { email: true, linkedRecruiterEmail: true, gingerEmail: true, name: true, firstName: true, lastName: true, gingerUsername: true }
-        }),
-        prisma.referal.findMany({
-          where: { email: { in: emailList, mode: "insensitive" } },
-          select: { email: true, name: true, username: true }
-        }),
-      ]);
-      const nameByEmail = new Map<string, string>();
-      referals.forEach((r) => {
-        const name = r.name?.trim() || r.username?.trim();
-        if (name) nameByEmail.set(r.email.trim().toLowerCase(), name);
-      });
-      labelers.forEach((l) => {
-        const name = (l.firstName && l.lastName) ? l.firstName + ' ' + l.lastName : (l.name || l.gingerUsername || l.email);
-        const setKeys = [l.email, l.linkedRecruiterEmail, l.gingerEmail].filter(Boolean) as string[];
-        setKeys.forEach(k => nameByEmail.set(k.trim().toLowerCase(), name));
-      });
+      const { nameByEmail } = await resolveRecruiterDisplayInfo(Array.from(labelerEmails));
       const mapped = dbUsers.map(u => ({
         ...u,
         labelerRefererName: u.labelerRefererEmail ? (nameByEmail.get(u.labelerRefererEmail.trim().toLowerCase()) || u.labelerRefererEmail.split("@")[0]) : null

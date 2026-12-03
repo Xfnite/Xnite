@@ -5,16 +5,21 @@ import { recruiterEmailsOf } from "@/lib/recruiterEmails";
 // A recruiter's recruits can be stored under any of these (see recruiterEmailsOf).
 export async function getRecruiterEmails(email: string): Promise<string[]> {
   const normalized = email.trim().toLowerCase();
-  const me = await prisma.user.findFirst({
-    where: {
-      OR: [
-        { email: { equals: normalized, mode: "insensitive" } },
-        { linkedRecruiterEmail: { equals: normalized, mode: "insensitive" } },
-        { gingerEmail: { equals: normalized, mode: "insensitive" } },
-      ],
-    },
-    select: { email: true, gingerEmail: true, linkedRecruiterEmail: true },
-  });
+  const select = { email: true, gingerEmail: true, linkedRecruiterEmail: true } as const;
+  const me =
+    (await prisma.user.findFirst({
+      where: { email: { equals: normalized, mode: "insensitive" } },
+      select,
+    })) ??
+    (await prisma.user.findFirst({
+      where: {
+        OR: [
+          { linkedRecruiterEmail: { equals: normalized, mode: "insensitive" } },
+          { gingerEmail: { equals: normalized, mode: "insensitive" } },
+        ],
+      },
+      select,
+    }));
   return me ? recruiterEmailsOf(me) : [normalized];
 }
 
