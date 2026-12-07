@@ -192,10 +192,17 @@ export async function mergeRecruiterRows<T extends { email: string; name?: strin
       })
     : [];
 
-  const loginOf = new Map<string, string>(); // referal email -> login email
+  const loginOf = new Map<string, string>(); // alias (referal / ginger email) -> login email
   accounts.forEach((a) => {
-    const alias = referalEmailsOf(a).find((e) => referalEmails.has(e));
-    if (alias) loginOf.set(alias, a.email.toLowerCase());
+    const loginEmail = a.email.toLowerCase();
+    // Map every linkedRecruiterEmail / gingerEmail to the recruiter's login email,
+    // even when the recruiter has no Referal row (so their Ginger-email recruits count).
+    referalEmailsOf(a).forEach((alias) => {
+      if (alias === "iru.xfnite@gmail.com" && loginEmail !== "iru.xfnite@gmail.com") return;
+      if (!loginOf.has(alias) || referalEmails.has(alias)) {
+        loginOf.set(alias, loginEmail);
+      }
+    });
   });
   const canonical = (email: string) => loginOf.get(email.toLowerCase()) || email.toLowerCase();
 
