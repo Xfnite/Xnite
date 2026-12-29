@@ -78,11 +78,13 @@ export default function Header({ userName, userEmail, isLoggingOut, onLogout, on
         let message: string;
 
         if (req.status === "PENDING") {
+            const reviewer = (req.requestedFirstName || req.requestedLastName) ? "your recruiter or an admin" : "an admin";
             subject = "Profile Change Request | Pending Approval";
-            message = `Your profile change request is waiting for admin review.\n\n${details}\n\nThe result will appear here once an admin has reviewed it.`;
+            message = `Your profile change request is waiting for review by ${reviewer}.\n\n${details}\n\nThe result will appear here once it has been reviewed.`;
         } else {
+            const reviewer = (req.requestedFirstName || req.requestedLastName) ? "the reviewer" : "the admin";
             subject = "Profile Change Request | Rejected";
-            const reason = req.rejectionReason || "No reason was provided by the admin. Please contact support if you need more details.";
+            const reason = req.rejectionReason || `No reason was provided by ${reviewer}. Please contact support if you need more details.`;
             const reviewed = req.reviewedAt ? `\n\nReviewed on ${new Date(req.reviewedAt).toLocaleString()}` : "";
             message = `Your profile change request was rejected.\n\n${details}\n\nReason: ${reason}${reviewed}\n\nThis was your one-time change request, so these fields stay locked. Please contact support if this needs to be corrected.`;
         }

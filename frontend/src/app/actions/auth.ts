@@ -1510,7 +1510,7 @@ export async function updateSettingsAction(data: {
       });
 
       if (priorRequests.some((r) => r.status === "PENDING")) {
-        return { success: false, error: "You already have a pending profile change request under review by an admin." };
+        return { success: false, error: "You already have a pending profile change request under review." };
       }
 
       if (isNameChanged && priorRequests.some((r) => r.requestedFirstName || r.requestedLastName)) {
